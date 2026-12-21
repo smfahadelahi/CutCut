@@ -40,3 +40,7 @@ Phase 2 needs persistence, actual media import, preview and editing tests before
 ### Initial implementation constraints
 
 The initial model is deliberately smaller than the target schema: clips are 1×, source and timeline frame units are assumed identical, tracks disallow overlapping clips, and ripple delete only affects the chosen track. Source-duration validation is not possible without media metadata. Kotlin read-only lists are not deep immutable: callers must not mutate their backing collections; production state should use persistent collections or defensive ownership. The in-memory history is not persisted and is not a substitute for the planned command transactions.
+
+## Permanent free and private product policy
+
+CutCut must remain 100% free: no subscriptions, in-app purchases, paid tiers, locked effects or tools, export limits (including 4K/60fps when supported), watermarks, ads or login/account walls. Do not integrate billing (including Google Play Billing or RevenueCat), ad, analytics or telemetry SDKs. Do not add the `INTERNET` permission unless explicitly requested. Keep the app offline and private. Do not display PRO/VIP/crown badges, upgrade prompts, watermark-removal prompts or ad-to-unlock controls. A CI policy check catches a limited set of prohibited dependencies, permissions and visible strings; it is not a substitute for reviewing every dependency and UI change.

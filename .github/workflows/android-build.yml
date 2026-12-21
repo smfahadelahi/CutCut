@@ -15,6 +15,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Check product policy
+        run: python3 .github/scripts/check_product_policy.py
       - name: Test and build
         run: ./gradlew testDebugUnitTest :core-timeline:test assembleDebug
       - uses: actions/upload-artifact@v4
@@ -22,6 +24,12 @@ jobs:
         with:
           name: timeline-test-results
           path: core-timeline/build/test-results/test/TEST-*.xml
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audio-test-results
+          path: app/build/test-results/testDebugUnitTest/TEST-*.xml
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:

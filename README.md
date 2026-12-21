@@ -8,7 +8,7 @@ The app imports videos and still images through the multi-select document picker
 
 The editor uses millisecond timeline units (a 1000 Hz timebase), not video-frame-accurate source timing. Preview/export use clip ranges in milliseconds, and trim/split are subject to codec and container limitations. Export runs only while the editor is open, not in a foreground service. Android 8–9 requires storage permission for Gallery export; Android 10+ uses scoped storage. Persisted source URIs must remain readable. Some combinations of source formats may not export on every device.
 
-This is **not complete Milestone 2A-2**. Speed, volume/mute and transform controls are not implemented. Text, thumbnails, pinch-to-zoom, center-locked timeline, draggable handles and frame-accurate stepping are also not implemented. The timeline uses tappable clip cards and a seek slider, not a Canvas NLE. Editing is limited to one contiguous main video track. There are no placeholder controls for unimplemented effects. No preview/export pixel or audio parity is claimed. Device testing is required.
+This is **not complete Milestone 2A-2**. Speed, volume/mute and transform controls are not implemented. A standalone PCM-16 gain processor is included and unit-tested, but is not connected to preview or export and is not exposed in the editor. Text, thumbnails, pinch-to-zoom, center-locked timeline, draggable handles and frame-accurate stepping are also not implemented. The timeline uses tappable clip cards and a seek slider, not a Canvas NLE. Editing is limited to one contiguous main video track. There are no placeholder controls for unimplemented effects. No preview/export pixel or audio parity is claimed. Device testing is required.
 
 ## Build locally
 
@@ -36,5 +36,10 @@ Check the latest Actions run for build and test results. Passing CI does not pro
 |---|---|
 | Timeline split, ripple trim/delete, reorder, history, JSON round-trip | Implemented; unit tests included |
 | Mixed image/video preview, aspect ratio and Transformer export | Implemented; requires physical device testing |
-| Speed, gain/mute, transforms, text overlays, thumbnails and precision NLE UI | Not implemented |
+| PCM-16 gain processing | Standalone processor and unit tests; not wired to preview/export |
+| Speed, gain/mute UI, transforms, text overlays, thumbnails and precision NLE UI | Not implemented |
 | Background export, stress testing, release APK | Not implemented |
+
+## Permanent product policy
+
+CutCut is free for everyone: no subscriptions, in-app purchases, paid tiers, locked tools, export limits, watermarks, ads or account walls. Do not add billing, advertising, analytics or telemetry SDKs, or the `INTERNET` permission unless explicitly requested. The app must remain offline and private. Do not add upgrade, VIP, crown, watermark-removal or ad-unlock UI. These are requirements for future work, not claims that every planned editing feature is already implemented.
