@@ -28,14 +28,14 @@ The wrapper downloads Gradle 8.10.2 and Gradle resolves Android dependencies fro
 3. In **Artifacts**, download **CutCut-debug-apk**, unzip it, and install `app-debug.apk` on an Android 8.0+ device (allow installs from the chosen file manager if prompted).
 4. Choose a local video, apply a trim, preview and export. Check the Movies/CutCut Gallery album on Android 10+. Share the finished video from the editor.
 
-No build or device test has been run in the current environment: it lacks a JDK and Android SDK. The workflow has been added but has not been run or verified here. Treat the first CI run and actual-device testing as required verification, not as a guarantee that this slice compiles or works on every device.
+The initial [GitHub Actions run](https://github.com/smfahadelahi/CutCut/actions/runs/50865325037) passed the build and test workflow and uploaded an APK. No device test has been performed; a successful build does not guarantee that import, playback, or export works on every device.
 
 ## Verification matrix
 
 | Capability | Status |
 |---|---|
-| Android project and Actions workflow | Implemented; CI not yet run |
-| Single video import, saved projects, preview, trim, MP4 export | Implemented; not built or device-tested |
-| Timeline JVM model and unit tests | Implemented; tests not run here, not wired to editor |
+| Android project and Actions workflow | Build and test workflow passed on GitHub Actions |
+| Single video import, saved projects, preview, trim, MP4 export | Build passed; not device-tested |
+| Timeline JVM model and unit tests | Tests passed in CI; not wired to editor |
 | Multi-track editing and composition; effect tools | Not implemented |
 | Background export, stress testing, release APK | Not implemented |
