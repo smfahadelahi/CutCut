@@ -18,6 +18,12 @@ jobs:
       - name: Test and build
         run: ./gradlew testDebugUnitTest :core-timeline:test assembleDebug
       - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timeline-test-results
+          path: core-timeline/build/test-results/test/TEST-*.xml
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
         with:
           name: CutCut-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
