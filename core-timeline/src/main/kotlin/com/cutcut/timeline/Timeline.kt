@@ -1,6 +1,8 @@
 package com.cutcut.timeline
 
 import com.cutcut.model.Clip
+import com.cutcut.model.MediaType
+import com.cutcut.model.AspectRatio
 import com.cutcut.model.CutCutProject
 import com.cutcut.model.Track
 
@@ -25,6 +27,7 @@ object Timeline {
             val clip = track.clip(clipId)
             require(frame > clip.start && frame < clip.end) { "Split must be inside clip" }
             val leftDuration = frame - clip.start
+            require(clip.mediaType != MediaType.IMAGE || (leftDuration >= 500 && clip.duration - leftDuration >= 500)) { "Image segments must be at least 500 ms" }
             val left = clip.copy(duration = leftDuration)
             val right = clip.copy(id = rightId, start = frame, duration = clip.duration - leftDuration,
                 sourceIn = Math.addExact(clip.sourceIn, leftDuration))
@@ -36,6 +39,7 @@ object Timeline {
         editTrack(project, trackId) { track ->
             val clip = track.clip(clipId)
             require(start >= clip.start && end <= clip.end && start < end) { "Invalid trim range" }
+            require(clip.mediaType != MediaType.IMAGE || end - start >= 500) { "Image duration must be at least 500 ms" }
             val trimmed = clip.copy(start = start, duration = end - start,
                 sourceIn = Math.addExact(clip.sourceIn, start - clip.start))
             track.copy(clips = track.clips.map { if (it.id == clipId) trimmed else it })
@@ -60,6 +64,7 @@ object Timeline {
         editTrack(project, trackId) { track ->
             val clip = track.clip(clipId)
             require(start >= clip.start && end <= clip.end && start < end) { "Invalid trim range" }
+            require(clip.mediaType != MediaType.IMAGE || end - start >= 500) { "Image duration must be at least 500 ms" }
             val removed = clip.duration - (end - start)
             val trimmed = clip.copy(duration = end - start, sourceIn = Math.addExact(clip.sourceIn, start - clip.start))
             track.copy(clips = track.clips.map {
@@ -70,6 +75,25 @@ object Timeline {
                 }
             })
         }
+
+    /** Set the display duration of a still image, rippling subsequent clips. */
+    fun resizeImage(project: CutCutProject, trackId: String, clipId: String, duration: Long): CutCutProject =
+        editTrack(project, trackId) { track ->
+            val clip = track.clip(clipId)
+            require(clip.mediaType == MediaType.IMAGE) { "Clip is not an image" }
+            require(duration in 500..30_000) { "Image duration must be 500–30000 ms" }
+            val delta = duration - clip.duration
+            track.copy(clips = track.clips.map {
+                when {
+                    it.id == clipId -> it.copy(duration = duration)
+                    it.start >= clip.end -> it.copy(start = Math.addExact(it.start, delta))
+                    else -> it
+                }
+            })
+        }
+
+    fun setAspectRatio(project: CutCutProject, ratio: AspectRatio): CutCutProject =
+        project.copy(aspectRatio = ratio, width = ratio.canvasWidth, height = ratio.canvasHeight)
 
     /** Reorder adjacent clips, retaining all source ranges; requires a gapless track. */
     fun move(project: CutCutProject, trackId: String, clipId: String, direction: Int): CutCutProject =

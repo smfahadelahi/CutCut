@@ -9,6 +9,15 @@ data class FrameRate(val numerator: Int, val denominator: Int) {
 }
 
 @Serializable
+enum class MediaType { VIDEO, IMAGE }
+
+@Serializable
+enum class AspectRatio(val canvasWidth: Int, val canvasHeight: Int, val label: String) {
+    PORTRAIT_9_16(1080, 1920, "9:16"), LANDSCAPE_16_9(1920, 1080, "16:9"),
+    SQUARE_1_1(1080, 1080, "1:1"), FEED_4_5(1080, 1350, "4:5")
+}
+
+@Serializable
 enum class TrackKind { VIDEO, OVERLAY, AUDIO, TEXT }
 
 /** All positions and durations are in project frames. Ranges are half-open. */
@@ -19,6 +28,8 @@ data class Clip(
     val start: Long,
     val duration: Long,
     val sourceIn: Long = 0,
+    val mediaType: MediaType = MediaType.VIDEO,
+    val mimeType: String? = null,
 ) {
     init {
         require(id.isNotBlank() && sourceUri.isNotBlank())
@@ -56,6 +67,7 @@ data class CutCutProject(
     val height: Int,
     val tracks: List<Track> = emptyList(),
     val schemaVersion: Int = 1,
+    val aspectRatio: AspectRatio = AspectRatio.PORTRAIT_9_16,
 ) {
     init {
         require(id.isNotBlank() && name.isNotBlank())

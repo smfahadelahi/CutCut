@@ -24,12 +24,17 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import com.cutcut.model.Clip
+import com.cutcut.model.MediaType
+import com.cutcut.model.AspectRatio
 import com.cutcut.timeline.Timeline
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -40,6 +45,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
@@ -62,6 +69,23 @@ class MainActivity : ComponentActivity() {
 
 private fun timestamp(ms: Long): String = "%02d:%02d.%03d".format(ms / 60000, (ms / 1000) % 60, ms % 1000)
 
+private fun importClip(context: android.content.Context, uri: Uri): Clip {
+    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val mime = context.contentResolver.getType(uri)
+    val isImage = mime?.startsWith("image/") == true
+    val duration = if (isImage) 3000L else {
+        require(mime == null || mime.startsWith("video/")) { "Unsupported media type: $mime" }
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally { retriever.release() }
+    }
+    require(duration > 0) { "Could not read media duration" }
+    return Clip(UUID.randomUUID().toString(), uri.toString(), 0, duration,
+        mediaType = if (isImage) MediaType.IMAGE else MediaType.VIDEO, mimeType = mime)
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun CutCut() {
@@ -71,21 +95,16 @@ private fun CutCut() {
     var selected by remember { mutableStateOf<Project?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var rename by remember { mutableStateOf<Project?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
             try {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                val retriever = MediaMetadataRetriever()
-                val duration = try {
-                    retriever.setDataSource(context, uri)
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                } finally { retriever.release() }
-                require(duration > 0) { "Could not read video duration." }
-                val project = newProject(uri.toString(), duration)
+                val imported = uris.map { importClip(context, it) }
+                var project = newProject(imported.first())
+                imported.drop(1).forEach { clip -> project = project.copy(timeline = Timeline.append(project.timeline, MAIN_TRACK, clip)) }
                 store.save(project)
                 projects = store.list()
                 selected = project
-            } catch (e: Exception) { error = "Could not import video: ${e.localizedMessage}" }
+            } catch (e: Exception) { error = "Could not import media: ${e.localizedMessage}" }
         }
     }
     if (selected != null) {
@@ -94,7 +113,7 @@ private fun CutCut() {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
             Text("CutCut", style = MaterialTheme.typography.headlineLarge)
             Spacer(Modifier.height(12.dp))
-            Button(onClick = { picker.launch(arrayOf("video/*")) }, modifier = Modifier.fillMaxWidth()) { Text("New project · Choose video") }
+            Button(onClick = { picker.launch(arrayOf("video/*", "image/*")) }, modifier = Modifier.fillMaxWidth()) { Text("New project · Choose media") }
             Text("Projects", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 12.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(projects, key = { it.id }) { p ->
@@ -131,9 +150,18 @@ private fun CutCut() {
     error?.let { message -> AlertDialog(onDismissRequest = { error = null }, title = { Text("CutCut") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } }) }
 }
 
-private fun clippedMedia(clip: Clip): MediaItem = MediaItem.Builder().setUri(clip.sourceUri)
-    .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.sourceIn)
-        .setEndPositionMs(Math.addExact(clip.sourceIn, clip.duration)).build()).build()
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun clippedMedia(clip: Clip): MediaItem {
+    val builder = MediaItem.Builder().setUri(clip.sourceUri).setMimeType(clip.mimeType)
+    if (clip.mediaType == MediaType.IMAGE) builder.setImageDurationMs(clip.duration)
+    else builder.setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.sourceIn)
+        .setEndPositionMs(Math.addExact(clip.sourceIn, clip.duration)).build())
+    return builder.build()
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun presentation(ratio: AspectRatio): Presentation =
+    Presentation.createForWidthAndHeight(ratio.canvasWidth, ratio.canvasHeight, Presentation.LAYOUT_SCALE_TO_FIT)
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -150,6 +178,8 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
     var playing by remember { mutableStateOf(false) }
     var selectedId by remember { mutableStateOf(clips.firstOrNull()?.id) }
     var trimClip by remember { mutableStateOf<Clip?>(null) }
+    var durationClip by remember { mutableStateOf<Clip?>(null) }
+    var showRatios by remember { mutableStateOf(false) }
     var transformer by remember { mutableStateOf<Transformer?>(null) }
     var exportFile by remember { mutableStateOf<File?>(null) }
     var progress by remember { mutableIntStateOf(0) }
@@ -167,20 +197,13 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
         player.seekTo(index, (target - clips[index].start).coerceIn(0L, clips[index].duration))
         position = target
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
             try {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                val retriever = MediaMetadataRetriever()
-                val duration = try {
-                    retriever.setDataSource(context, uri)
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                } finally { retriever.release() }
-                require(duration > 0) { "Could not read video duration." }
-                val clip = Clip(UUID.randomUUID().toString(), uri.toString(), 0, duration)
-                vm.edit { Timeline.append(it, MAIN_TRACK, clip) }
-                selectedId = clip.id
-            } catch (e: Exception) { onError("Could not import video: ${e.localizedMessage}") }
+                val imported = uris.map { importClip(context, it) }
+                vm.edit { timeline -> imported.fold(timeline) { result, clip -> Timeline.append(result, MAIN_TRACK, clip) } }
+                selectedId = imported.last().id
+            } catch (e: Exception) { onError("Could not import media: ${e.localizedMessage}") }
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -195,6 +218,7 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
     }
     LaunchedEffect(project.timeline) {
         val target = position.coerceIn(0L, project.durationMs)
+        player.setVideoEffects(listOf(presentation(project.timeline.aspectRatio)))
         player.setMediaItems(clips.map(::clippedMedia))
         if (clips.isNotEmpty()) {
             val index = clips.indexOfFirst { target < it.end }.let { if (it < 0) clips.lastIndex else it }
@@ -245,19 +269,37 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
             }).build()
         transformer = exporter
         try {
-            val items = clips.map { EditedMediaItem.Builder(clippedMedia(it)).build() }
-            val composition = Composition.Builder(EditedMediaItemSequence.Builder(items).build()).build()
+            val items = clips.map { clip ->
+                val effects = Effects(emptyList(), listOf(presentation(project.timeline.aspectRatio)))
+                val builder = EditedMediaItem.Builder(clippedMedia(clip)).setEffects(effects)
+                if (clip.mediaType == MediaType.IMAGE) builder.setFrameRate(30)
+                builder.build()
+            }
+            val composition = Composition.Builder(EditedMediaItemSequence.Builder(items).build()).experimentalSetForceAudioTrack(true).build()
             exporter.start(composition, temp.absolutePath); status = "Exporting…"
         } catch (e: Exception) { transformer = null; temp.delete(); exportFile = null; status = "Export failed: ${e.localizedMessage}" }
     }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = onBack, enabled = !busy) { Text("‹ Projects") }
+            Box {
+                TextButton(onClick = { showRatios = true }, enabled = !busy) { Text(project.timeline.aspectRatio.label) }
+                DropdownMenu(expanded = showRatios, onDismissRequest = { showRatios = false }) {
+                    AspectRatio.entries.forEach { ratio -> DropdownMenuItem(text = { Text(ratio.label) }, onClick = {
+                        perform { vm.edit { Timeline.setAspectRatio(it, ratio) } }; showRatios = false
+                    }) }
+                }
+            }
             TextButton(onClick = { perform { vm.undo() } }, enabled = !busy && vm.canUndo) { Text("Undo") }
             TextButton(onClick = { perform { vm.redo() } }, enabled = !busy && vm.canRedo) { Text("Redo") }
             Button(onClick = { export() }, enabled = !busy && clips.isNotEmpty()) { Text("Export") }
         }
-        AndroidView(factory = { PlayerView(it).apply { this.player = player; useController = false } }, modifier = Modifier.fillMaxWidth().weight(1f))
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).background(Color.Black), contentAlignment = Alignment.Center) {
+            val ratio = project.timeline.aspectRatio.canvasWidth.toFloat() / project.timeline.aspectRatio.canvasHeight
+            val width = minOf(maxWidth, maxHeight * ratio)
+            AndroidView(factory = { PlayerView(it).apply { this.player = player; useController = false } },
+                modifier = Modifier.width(width).height(width / ratio))
+        }
         Text("${timestamp(position)} / ${timestamp(project.durationMs)}")
         if (clips.isNotEmpty()) Slider(value = position.toFloat().coerceIn(0f, project.durationMs.toFloat()),
             onValueChange = { seek(it.toLong()) }, valueRange = 0f..project.durationMs.toFloat())
@@ -265,21 +307,23 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
             TextButton(onClick = { seek(position - 33) }, enabled = clips.isNotEmpty()) { Text("−33 ms") }
             Button(onClick = { if (player.isPlaying) player.pause() else player.play() }, enabled = clips.isNotEmpty()) { Text(if (playing) "Pause" else "Play") }
             TextButton(onClick = { seek(position + 33) }, enabled = clips.isNotEmpty()) { Text("+33 ms") }
-            TextButton(onClick = { picker.launch(arrayOf("video/*")) }, enabled = !busy) { Text("+ Video") }
+            TextButton(onClick = { picker.launch(arrayOf("video/*", "image/*")) }, enabled = !busy) { Text("+ Media") }
         }
         Text("Clips · tap to select and seek", style = MaterialTheme.typography.labelMedium)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             clips.forEachIndexed { index, clip ->
                 Surface(color = if (clip.id == selectedId) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.width(120.dp).height(55.dp).clickable { selectedId = clip.id; seek(clip.start) }) {
-                    Column(Modifier.padding(6.dp)) { Text("Clip ${index + 1}"); Text(timestamp(clip.duration), style = MaterialTheme.typography.labelSmall) }
+                    Column(Modifier.padding(6.dp)) { Text(if (clip.mediaType == MediaType.IMAGE) "Image ${index + 1}" else "Video ${index + 1}"); Text(timestamp(clip.duration), style = MaterialTheme.typography.labelSmall) }
                 }
             }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.split(it, MAIN_TRACK, clip.id, position, UUID.randomUUID().toString()) } } } },
-                enabled = !busy && selectedClip != null && position > selectedClip.start && position < selectedClip.end) { Text("Split") }
+                enabled = !busy && selectedClip != null && position > selectedClip.start && position < selectedClip.end &&
+                    (selectedClip.mediaType != MediaType.IMAGE || (position - selectedClip.start >= 500 && selectedClip.end - position >= 500))) { Text("Split") }
             TextButton(onClick = { trimClip = selectedClip }, enabled = !busy && selectedClip != null) { Text("Trim") }
+            if (selectedClip?.mediaType == MediaType.IMAGE) TextButton(onClick = { durationClip = selectedClip }, enabled = !busy) { Text("Duration") }
             TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.rippleDelete(it, MAIN_TRACK, clip.id) } } } }, enabled = !busy && selectedClip != null) { Text("Delete") }
             TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.move(it, MAIN_TRACK, clip.id, -1) } } } }, enabled = !busy && selectedClip != null && clips.indexOf(selectedClip) > 0) { Text("← Move") }
             TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.move(it, MAIN_TRACK, clip.id, 1) } } } }, enabled = !busy && selectedClip != null && clips.indexOf(selectedClip) < clips.lastIndex) { Text("Move →") }
@@ -295,15 +339,28 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
             context.startActivity(Intent.createChooser(intent, "Share video"))
         }) { Text("Share") } }
     }
+    durationClip?.let { clip ->
+        var duration by remember(clip.id) { mutableFloatStateOf(clip.duration.toFloat()) }
+        AlertDialog(onDismissRequest = { durationClip = null }, title = { Text("Image duration") },
+            text = { Column {
+                Text(timestamp(duration.toLong()))
+                Slider(value = duration, onValueChange = { duration = it }, valueRange = 500f..30_000f)
+            } },
+            confirmButton = { TextButton(onClick = {
+                perform { vm.edit { Timeline.resizeImage(it, MAIN_TRACK, clip.id, duration.toLong()) } }
+                durationClip = null
+            }) { Text("Apply") } }, dismissButton = { TextButton(onClick = { durationClip = null }) { Text("Cancel") } })
+    }
     trimClip?.let { clip ->
         var start by remember(clip.id) { mutableFloatStateOf(0f) }
         var end by remember(clip.id) { mutableFloatStateOf(clip.duration.toFloat()) }
+        val minimum = if (clip.mediaType == MediaType.IMAGE) 500f else 1f
         AlertDialog(onDismissRequest = { trimClip = null }, title = { Text("Trim clip") },
             text = { Column {
                 Text("Start: ${timestamp(start.toLong())}")
-                Slider(value = start, onValueChange = { start = it.coerceAtMost(end - 1) }, valueRange = 0f..clip.duration.toFloat())
+                Slider(value = start, onValueChange = { start = it.coerceAtMost(end - minimum) }, valueRange = 0f..clip.duration.toFloat())
                 Text("End: ${timestamp(end.toLong())}")
-                Slider(value = end, onValueChange = { end = it.coerceAtLeast(start + 1) }, valueRange = 0f..clip.duration.toFloat())
+                Slider(value = end, onValueChange = { end = it.coerceAtLeast(start + minimum) }, valueRange = 0f..clip.duration.toFloat())
             } },
             confirmButton = { TextButton(onClick = {
                 perform { vm.edit { Timeline.rippleTrim(it, MAIN_TRACK, clip.id, clip.start + start.toLong(), clip.start + end.toLong()) } }

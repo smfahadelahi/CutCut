@@ -23,10 +23,10 @@ data class Project(val timeline: CutCutProject, val updatedAt: Long = System.cur
     val durationMs get() = clips.lastOrNull()?.end ?: 0L
 }
 
-fun newProject(uri: String, durationMs: Long): Project {
+fun newProject(clip: Clip): Project {
     val id = UUID.randomUUID().toString()
     return Project(CutCutProject(id, "Untitled project", FrameRate(1000, 1), 1080, 1920,
-        listOf(Track(MAIN_TRACK, TrackKind.VIDEO, listOf(Clip(UUID.randomUUID().toString(), uri, 0, durationMs))))))
+        listOf(Track(MAIN_TRACK, TrackKind.VIDEO, listOf(clip.copy(start = 0))))))
 }
 
 class ProjectStore(context: Context) {
