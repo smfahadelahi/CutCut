@@ -4,6 +4,8 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import org.junit.Assert.*
 import org.junit.Test
+import com.cutcut.model.Clip
+import com.cutcut.model.MediaType
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -28,4 +30,31 @@ class GainAudioProcessorTest {
         assertThrows(IllegalArgumentException::class.java) { GainAudioProcessor(Float.NaN) }
         assertThrows(IllegalArgumentException::class.java) { GainAudioProcessor(2.1f) }
     }
+    @Test fun liveGainChangesAffectSubsequentBuffers() {
+        val processor = GainAudioProcessor(1f)
+        processor.configure(AudioFormat(48000, 1, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        fun process(sample: Short): Short {
+            val input = ByteBuffer.allocateDirect(2).order(ByteOrder.nativeOrder())
+            input.putShort(sample); input.flip()
+            processor.queueInput(input)
+            return processor.output.order(ByteOrder.nativeOrder()).short
+        }
+        assertEquals(1000.toShort(), process(1000))
+        processor.gain = 2f
+        assertEquals(2000.toShort(), process(1000))
+        processor.gain = 0f
+        assertEquals(0.toShort(), process(1000))
+    }
+    @Test fun clipGainRespectsMuteImageAndDraft() {
+        val video = Clip("v", "content://v", 0, 1000, volume = 1.5f)
+        val image = Clip("i", "content://i", 1000, 1000, mediaType = MediaType.IMAGE)
+        assertEquals(1.5f, clipGain(video), 0f)
+        assertEquals(0.5f, clipGain(video, "v" to .5f), 0f)
+        assertEquals(1.5f, clipGain(video, "other" to .5f), 0f)
+        assertEquals(0f, clipGain(video.copy(isMuted = true), "v" to 2f), 0f)
+        assertEquals(0f, clipGain(image), 0f)
+        assertEquals(0f, clipGain(null), 0f)
+    }
+
 }

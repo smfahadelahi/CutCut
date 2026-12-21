@@ -30,10 +30,13 @@ data class Clip(
     val sourceIn: Long = 0,
     val mediaType: MediaType = MediaType.VIDEO,
     val mimeType: String? = null,
+    val volume: Float = 1f,
+    val isMuted: Boolean = false,
 ) {
     init {
         require(id.isNotBlank() && sourceUri.isNotBlank())
         require(start >= 0 && duration > 0 && sourceIn >= 0)
+        require(volume.isFinite() && volume in 0f..2f) { "Volume must be finite and between 0 and 2" }
         Math.addExact(start, duration)
         Math.addExact(sourceIn, duration)
     }

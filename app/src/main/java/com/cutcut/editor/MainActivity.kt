@@ -173,13 +173,18 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
     val clips = project.clips
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val player = remember { ExoPlayer.Builder(context).build() }
+    val previewGain = remember { GainAudioProcessor() }
+    val player = remember { ExoPlayer.Builder(context, PreviewRenderersFactory(context, previewGain)).build() }
     var position by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
     var selectedId by remember { mutableStateOf(clips.firstOrNull()?.id) }
     var trimClip by remember { mutableStateOf<Clip?>(null) }
     var durationClip by remember { mutableStateOf<Clip?>(null) }
     var showRatios by remember { mutableStateOf(false) }
+    var volumeClipId by remember { mutableStateOf<String?>(null) }
+    var previewVolumeOverride by remember { mutableStateOf<Pair<String, Float>?>(null) }
+    val latestClips by rememberUpdatedState(clips)
+    val latestOverride by rememberUpdatedState(previewVolumeOverride)
     var transformer by remember { mutableStateOf<Transformer?>(null) }
     var exportFile by remember { mutableStateOf<File?>(null) }
     var progress by remember { mutableIntStateOf(0) }
@@ -194,6 +199,7 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
         if (clips.isEmpty()) return
         val target = ms.coerceIn(0L, project.durationMs)
         val index = clips.indexOfFirst { target < it.end }.let { if (it < 0) clips.lastIndex else it }
+        previewGain.gain = clipGain(clips[index], previewVolumeOverride)
         player.seekTo(index, (target - clips[index].start).coerceIn(0L, clips[index].duration))
         position = target
     }
@@ -212,21 +218,30 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) { onError("Preview failed: ${error.message}") }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                previewGain.gain = clipGain(latestClips.getOrNull(player.currentMediaItemIndex), latestOverride)
+            }
         }
         player.addListener(listener)
         onDispose { player.removeListener(listener); player.release(); transformer?.cancel(); exportFile?.delete() }
     }
-    LaunchedEffect(project.timeline) {
+    // Gain edits must not rebuild or pause the playlist.
+    val playbackClips = clips.map { it.copy(volume = 1f, isMuted = false) }
+    LaunchedEffect(playbackClips, project.timeline.aspectRatio) {
         val target = position.coerceIn(0L, project.durationMs)
         player.setVideoEffects(listOf(presentation(project.timeline.aspectRatio)))
         player.setMediaItems(clips.map(::clippedMedia))
         if (clips.isNotEmpty()) {
             val index = clips.indexOfFirst { target < it.end }.let { if (it < 0) clips.lastIndex else it }
+            previewGain.gain = clipGain(clips[index], previewVolumeOverride)
             player.seekTo(index, (target - clips[index].start).coerceIn(0L, clips[index].duration))
             player.prepare()
         }
         player.pause(); position = target; playing = false
         if (selectedId !in clips.map { it.id }) selectedId = clips.firstOrNull()?.id
+    }
+    LaunchedEffect(clips, previewVolumeOverride) {
+        previewGain.gain = clipGain(clips.getOrNull(player.currentMediaItemIndex), previewVolumeOverride)
     }
     LaunchedEffect(player, project.timeline) {
         while (true) {
@@ -270,7 +285,9 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
         transformer = exporter
         try {
             val items = clips.map { clip ->
-                val effects = Effects(emptyList(), listOf(presentation(project.timeline.aspectRatio)))
+                val audio = if (clip.mediaType == MediaType.VIDEO)
+                    listOf<androidx.media3.common.audio.AudioProcessor>(GainAudioProcessor(clipGain(clip))) else emptyList()
+                val effects = Effects(audio, listOf(presentation(project.timeline.aspectRatio)))
                 val builder = EditedMediaItem.Builder(clippedMedia(clip)).setEffects(effects)
                 if (clip.mediaType == MediaType.IMAGE) builder.setFrameRate(30)
                 builder.build()
@@ -314,7 +331,16 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
             clips.forEachIndexed { index, clip ->
                 Surface(color = if (clip.id == selectedId) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.width(120.dp).height(55.dp).clickable { selectedId = clip.id; seek(clip.start) }) {
-                    Column(Modifier.padding(6.dp)) { Text(if (clip.mediaType == MediaType.IMAGE) "Image ${index + 1}" else "Video ${index + 1}"); Text(timestamp(clip.duration), style = MaterialTheme.typography.labelSmall) }
+                    Column(Modifier.padding(6.dp)) {
+                        Text(if (clip.mediaType == MediaType.IMAGE) "Image ${index + 1}" else "Video ${index + 1}")
+                        val badge = when {
+                            clip.mediaType == MediaType.IMAGE -> ""
+                            clip.isMuted -> " · Muted"
+                            clip.volume != 1f -> " · ${(clip.volume * 100).toInt()}%"
+                            else -> ""
+                        }
+                        Text(timestamp(clip.duration) + badge, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
                 }
             }
         }
@@ -324,6 +350,7 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
                     (selectedClip.mediaType != MediaType.IMAGE || (position - selectedClip.start >= 500 && selectedClip.end - position >= 500))) { Text("Split") }
             TextButton(onClick = { trimClip = selectedClip }, enabled = !busy && selectedClip != null) { Text("Trim") }
             if (selectedClip?.mediaType == MediaType.IMAGE) TextButton(onClick = { durationClip = selectedClip }, enabled = !busy) { Text("Duration") }
+            if (selectedClip?.mediaType == MediaType.VIDEO) TextButton(onClick = { volumeClipId = selectedClip.id }, enabled = !busy) { Text("Volume") }
             TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.rippleDelete(it, MAIN_TRACK, clip.id) } } } }, enabled = !busy && selectedClip != null) { Text("Delete") }
             TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.move(it, MAIN_TRACK, clip.id, -1) } } } }, enabled = !busy && selectedClip != null && clips.indexOf(selectedClip) > 0) { Text("← Move") }
             TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.move(it, MAIN_TRACK, clip.id, 1) } } } }, enabled = !busy && selectedClip != null && clips.indexOf(selectedClip) < clips.lastIndex) { Text("Move →") }
@@ -338,6 +365,32 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
             val intent = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             context.startActivity(Intent.createChooser(intent, "Share video"))
         }) { Text("Share") } }
+    }
+    clips.firstOrNull { it.id == volumeClipId && it.mediaType == MediaType.VIDEO }?.let { clip ->
+        var draft by remember(clip.id) { mutableFloatStateOf(clip.volume) }
+        fun dismissVolume() { previewVolumeOverride = null; volumeClipId = null }
+        AlertDialog(onDismissRequest = { dismissVolume() }, title = { Text("Clip volume") },
+            text = { Column {
+                Text("${(draft * 100).toInt()}%" + if (clip.isMuted) " · Muted" else "")
+                Slider(value = draft, onValueChange = {
+                    draft = it
+                    previewVolumeOverride = clip.id to it
+                }, onValueChangeFinished = {
+                    perform { vm.edit { Timeline.setVolume(it, MAIN_TRACK, clip.id, draft) } }
+                    previewVolumeOverride = null
+                }, valueRange = 0f..2f)
+                Row {
+                    TextButton(onClick = { perform { vm.edit { Timeline.toggleMute(it, MAIN_TRACK, clip.id) } } }) {
+                        Text(if (clip.isMuted) "Unmute" else "Mute")
+                    }
+                    TextButton(onClick = {
+                        draft = 1f
+                        perform { vm.edit { Timeline.setVolume(it, MAIN_TRACK, clip.id, 1f) } }
+                        previewVolumeOverride = null
+                    }) { Text("Reset 100%") }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { dismissVolume() }) { Text("Done") } })
     }
     durationClip?.let { clip ->
         var duration by remember(clip.id) { mutableFloatStateOf(clip.duration.toFloat()) }

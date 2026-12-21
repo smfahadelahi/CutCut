@@ -45,7 +45,7 @@ tasks.withType<Test>().configureEach {
             val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
             val count = reports.sumOf { parser.parse(it).documentElement.getAttribute("tests").toInt() }
             println("Android unit tests executed: $count")
-            check(count >= 4) { "Expected at least 4 Android unit tests, found $count" }
+            check(count >= 6) { "Expected at least 6 Android unit tests, found $count" }
         }
     }
 }

@@ -16,6 +16,6 @@ tasks.test {
         val parser = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
         val count = files.sumOf { parser.parse(it).documentElement.getAttribute("tests").toInt() }
         println("Timeline unit tests executed: $count")
-        check(count >= 13) { "Expected at least 13 timeline unit tests, found $count" }
+        check(count >= 17) { "Expected at least 17 timeline unit tests, found $count" }
     }
 }

@@ -76,6 +76,22 @@ object Timeline {
             })
         }
 
+    /** Set a video clip's gain, clamping finite inputs to the supported range. */
+    fun setVolume(project: CutCutProject, trackId: String, clipId: String, volume: Float): CutCutProject =
+        editTrack(project, trackId) { track ->
+            require(volume.isFinite()) { "Volume must be finite" }
+            val clip = track.clip(clipId)
+            require(clip.mediaType == MediaType.VIDEO) { "Images have no audio" }
+            track.copy(clips = track.clips.map { if (it.id == clipId) it.copy(volume = volume.coerceIn(0f, 2f)) else it })
+        }
+
+    fun toggleMute(project: CutCutProject, trackId: String, clipId: String): CutCutProject =
+        editTrack(project, trackId) { track ->
+            val clip = track.clip(clipId)
+            require(clip.mediaType == MediaType.VIDEO) { "Images have no audio" }
+            track.copy(clips = track.clips.map { if (it.id == clipId) it.copy(isMuted = !it.isMuted) else it })
+        }
+
     /** Set the display duration of a still image, rippling subsequent clips. */
     fun resizeImage(project: CutCutProject, trackId: String, clipId: String, duration: Long): CutCutProject =
         editTrack(project, trackId) { track ->

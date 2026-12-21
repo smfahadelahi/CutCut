@@ -8,7 +8,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
-/** PCM-16 gain building block. Not yet connected to preview or export. */
+/** Thread-safe PCM-16 gain processor. Gain changes apply to subsequently queued buffers. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class GainAudioProcessor(initialGain: Float = 1f) : BaseAudioProcessor() {
     @Volatile
