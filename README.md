@@ -4,11 +4,11 @@ CutCut is an offline, zero-ML Android video editor in early development. This re
 
 ## Current slice
 
-The Android app provides a single-video document picker with persisted read permission, local `.cutcut` JSON project files, a projects list (open, rename, duplicate, delete), ExoPlayer preview, seek, a start/end trim, and a Media3 Transformer MP4 export copied to MediaStore with a share action. Export runs only while the editor is open, **not** in a foreground service. Android 8–9 requires a storage permission for Gallery export; Android 10+ uses scoped storage. The source document must remain available and its provider must honor persistent access. The project store keeps URI references, not copies of media.
+The app imports individual videos through the document picker with persisted read permission. The main track is backed by the Kotlin timeline engine, serialized in local `.cutcut` JSON. Version 1 single-video projects are migrated when loaded; edits autosave as version 2. The editor supports appending videos, selecting clips, splitting at the playhead, ripple trimming/deleting, moving clips left/right, and session undo/redo. ExoPlayer previews a sequential playlist; export uses a Media3 Transformer sequence, with progress, cancellation and Gallery save/share.
 
-The trim is applied with **Apply trim**, which also saves it. Export uses the applied range, not uncommitted slider changes. Android's decoder/encoder support varies by device and source. Export is not guaranteed to be hardware accelerated, and source or output formats may be unsupported on some devices.
+The editor uses millisecond timeline units (a 1000 Hz timebase), not video-frame-accurate source timing. Preview/export use clip ranges in milliseconds, and trim/split are subject to codec and container limitations. Export runs only while the editor is open, not in a foreground service. Android 8–9 requires storage permission for Gallery export; Android 10+ uses scoped storage. Persisted source URIs must remain readable. Some combinations of source formats may not export on every device.
 
-The standalone `core-model` and `core-timeline` JVM modules contain the earlier frame-based timeline implementation and tests. **The Android single-video editor does not yet use this model.** Multi-track editing/compositing, multi-select, image/audio/text overlays, speed, transforms, frame-accurate stepping, undo/redo, thumbnail timeline, project ratio/resolution controls, background export, Room and serialization libraries are not implemented. There are no controls pretending otherwise. This is not the complete requested Milestone 1 and is not production-ready.
+This is **not complete Milestone 2A**. Images, multi-select, speed, volume/mute, transforms, aspect-ratio controls, text, thumbnails, pinch-to-zoom, center-locked timeline, draggable handles and frame-accurate stepping are not implemented. The timeline uses tappable clip cards and a seek slider, not a Canvas NLE. Editing is limited to one contiguous main video track. There are no placeholder controls for unimplemented effects. No preview/export pixel or audio parity is claimed. Device testing is required.
 
 ## Build locally
 
@@ -26,16 +26,15 @@ The wrapper downloads Gradle 8.10.2 and Gradle resolves Android dependencies fro
 1. Push the current branch to GitHub or open a pull request. The **Android build** workflow runs on pushes and pull requests. Alternatively open **Actions → Android build → Run workflow**, select the branch, and run it.
 2. Open the completed workflow run. Check the **Test and build** step for errors.
 3. In **Artifacts**, download **CutCut-debug-apk**, unzip it, and install `app-debug.apk` on an Android 8.0+ device (allow installs from the chosen file manager if prompted).
-4. Choose a local video, apply a trim, preview and export. Check the Movies/CutCut Gallery album on Android 10+. Share the finished video from the editor.
+4. Choose a local video, append clips, make edits, preview and export. Check the Movies/CutCut Gallery album on Android 10+. Share the finished video from the editor.
 
-The initial [GitHub Actions run](https://github.com/smfahadelahi/CutCut/actions/runs/50865325037) passed the build and test workflow and uploaded an APK. No device test has been performed; a successful build does not guarantee that import, playback, or export works on every device.
+Check the latest Actions run for build and test results. Passing CI does not prove device playback or export correctness.
 
 ## Verification matrix
 
 | Capability | Status |
 |---|---|
-| Android project and Actions workflow | Build and test workflow passed on GitHub Actions |
-| Single video import, saved projects, preview, trim, MP4 export | Build passed; not device-tested |
-| Timeline JVM model and unit tests | Tests passed in CI; not wired to editor |
-| Multi-track editing and composition; effect tools | Not implemented |
+| Timeline split, ripple trim/delete, reorder, history, JSON round-trip | Implemented; unit tests included |
+| Multi-clip video playlist preview and Transformer sequence export | Implemented; requires physical device testing |
+| Media3 effect controls, image/text overlays, thumbnails and precision NLE UI | Not implemented |
 | Background export, stress testing, release APK | Not implemented |

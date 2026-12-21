@@ -49,6 +49,49 @@ object Timeline {
                 if (it.start >= removed.end) it.copy(start = it.start - removed.duration) else it
             })
         }
+    /** Append after the last clip without changing its source range. */
+    fun append(project: CutCutProject, trackId: String, clip: Clip): CutCutProject = editTrack(project, trackId) { track ->
+        val end = track.clips.maxOfOrNull { it.end } ?: 0L
+        track.copy(clips = track.clips + clip.copy(start = end))
+    }
+
+    /** Trim to an existing subrange and close the removed time on a contiguous track. */
+    fun rippleTrim(project: CutCutProject, trackId: String, clipId: String, start: Long, end: Long): CutCutProject =
+        editTrack(project, trackId) { track ->
+            val clip = track.clip(clipId)
+            require(start >= clip.start && end <= clip.end && start < end) { "Invalid trim range" }
+            val removed = clip.duration - (end - start)
+            val trimmed = clip.copy(duration = end - start, sourceIn = Math.addExact(clip.sourceIn, start - clip.start))
+            track.copy(clips = track.clips.map {
+                when {
+                    it.id == clipId -> trimmed
+                    it.start >= clip.end -> it.copy(start = it.start - removed)
+                    else -> it
+                }
+            })
+        }
+
+    /** Reorder adjacent clips, retaining all source ranges; requires a gapless track. */
+    fun move(project: CutCutProject, trackId: String, clipId: String, direction: Int): CutCutProject =
+        editTrack(project, trackId) { track ->
+            require(direction == -1 || direction == 1)
+            val clips = track.clips.sortedBy { it.start }.toMutableList()
+            require(clips.isEmpty() || clips.first().start == 0L)
+            require(clips.zipWithNext().all { (a, b) -> a.end == b.start }) { "Track must be contiguous" }
+            val from = clips.indexOfFirst { it.id == clipId }
+            require(from >= 0) { "Clip not found" }
+            val to = from + direction
+            require(to in clips.indices) { "No clip in that direction" }
+            val selected = clips.removeAt(from)
+            clips.add(to, selected)
+            var position = 0L
+            track.copy(clips = clips.map { clip ->
+                val result = clip.copy(start = position)
+                position = Math.addExact(position, clip.duration)
+                result
+            })
+        }
+
 }
 
 /** Session-only linear history. Failed or no-op edits do not alter history. */

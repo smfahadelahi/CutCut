@@ -15,6 +15,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import com.cutcut.model.Clip
+import com.cutcut.timeline.Timeline
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -28,6 +38,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
@@ -69,7 +81,7 @@ private fun CutCut() {
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 } finally { retriever.release() }
                 require(duration > 0) { "Could not read video duration." }
-                val project = Project(UUID.randomUUID().toString(), "Untitled project", uri.toString(), duration)
+                val project = newProject(uri.toString(), duration)
                 store.save(project)
                 projects = store.list()
                 selected = project
@@ -77,10 +89,7 @@ private fun CutCut() {
         }
     }
     if (selected != null) {
-        Editor(selected!!, onSave = { p ->
-            try { store.save(p); selected = p; projects = store.list() }
-            catch (e: Exception) { error = "Save failed: ${e.localizedMessage}" }
-        }, onBack = { selected = null; projects = store.list() }, onError = { error = it })
+        Editor(selected!!, store = store, onBack = { selected = null; projects = store.list() }, onError = { error = it })
     } else {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
             Text("CutCut", style = MaterialTheme.typography.headlineLarge)
@@ -92,7 +101,7 @@ private fun CutCut() {
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
                             Text(p.name, style = MaterialTheme.typography.titleMedium)
-                            Text("${timestamp(p.endMs - p.startMs)} · single video")
+                            Text("${timestamp(p.durationMs)} · ${p.clips.size} clips")
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(onClick = { selected = p }) { Text("Open") }
                                 TextButton(onClick = { rename = p }) { Text("Rename") }
@@ -114,7 +123,7 @@ private fun CutCut() {
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
             confirmButton = { TextButton(onClick = {
                 if (name.isNotBlank()) {
-                    try { store.save(p.copy(name = name.trim(), updatedAt = System.currentTimeMillis())); projects = store.list(); rename = null }
+                    try { store.save(p.copy(timeline = p.timeline.copy(name = name.trim()), updatedAt = System.currentTimeMillis())); projects = store.list(); rename = null }
                     catch (e: Exception) { error = "Rename failed: ${e.localizedMessage}" }
                 }
             }) { Text("Save") } }, dismissButton = { TextButton(onClick = { rename = null }) { Text("Cancel") } })
@@ -122,33 +131,86 @@ private fun CutCut() {
     error?.let { message -> AlertDialog(onDismissRequest = { error = null }, title = { Text("CutCut") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } }) }
 }
 
-private fun clippedMedia(project: Project): MediaItem = MediaItem.Builder().setUri(project.uri)
-    .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(project.startMs).setEndPositionMs(project.endMs).build()).build()
+private fun clippedMedia(clip: Clip): MediaItem = MediaItem.Builder().setUri(clip.sourceUri)
+    .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.sourceIn)
+        .setEndPositionMs(Math.addExact(clip.sourceIn, clip.duration)).build()).build()
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun Editor(project: Project, onSave: (Project) -> Unit, onBack: () -> Unit, onError: (String) -> Unit) {
+private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, onError: (String) -> Unit) {
+    val owner = remember(initial.id) { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
+    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+    val vm: EditorViewModel = viewModel(viewModelStoreOwner = owner, key = "editor-${initial.id}", factory = EditorViewModel.Factory(initial, store))
+    val project = vm.project
+    val clips = project.clips
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val player = remember { ExoPlayer.Builder(context).build() }
     var position by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
-    var start by remember(project.id) { mutableFloatStateOf(project.startMs.toFloat()) }
-    var end by remember(project.id) { mutableFloatStateOf(project.endMs.toFloat()) }
+    var selectedId by remember { mutableStateOf(clips.firstOrNull()?.id) }
+    var trimClip by remember { mutableStateOf<Clip?>(null) }
     var transformer by remember { mutableStateOf<Transformer?>(null) }
     var exportFile by remember { mutableStateOf<File?>(null) }
     var progress by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
     var sharedUri by remember { mutableStateOf<Uri?>(null) }
+    val busy = transformer != null || status == "Saving to Gallery…"
+    val selectedClip = clips.firstOrNull { it.id == selectedId }
+    fun perform(edit: () -> Unit) {
+        try { edit() } catch (e: Exception) { onError("Edit failed: ${e.localizedMessage}") }
+    }
+    fun seek(ms: Long) {
+        if (clips.isEmpty()) return
+        val target = ms.coerceIn(0L, project.durationMs)
+        val index = clips.indexOfFirst { target < it.end }.let { if (it < 0) clips.lastIndex else it }
+        player.seekTo(index, (target - clips[index].start).coerceIn(0L, clips[index].duration))
+        position = target
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val retriever = MediaMetadataRetriever()
+                val duration = try {
+                    retriever.setDataSource(context, uri)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                } finally { retriever.release() }
+                require(duration > 0) { "Could not read video duration." }
+                val clip = Clip(UUID.randomUUID().toString(), uri.toString(), 0, duration)
+                vm.edit { Timeline.append(it, MAIN_TRACK, clip) }
+                selectedId = clip.id
+            } catch (e: Exception) { onError("Could not import video: ${e.localizedMessage}") }
+        }
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         status = if (granted) "Storage permission granted. Tap Export again." else "Storage permission is required on Android 8 and 9."
     }
-    DisposableEffect(player) { onDispose { player.release(); transformer?.cancel(); exportFile?.delete() } }
-    LaunchedEffect(project.id, project.startMs, project.endMs) {
-        player.setMediaItem(clippedMedia(project)); player.prepare(); position = 0; playing = false
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) { onError("Preview failed: ${error.message}") }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener); player.release(); transformer?.cancel(); exportFile?.delete() }
     }
-    LaunchedEffect(player) {
-        while (true) { position = player.currentPosition; playing = player.isPlaying; delay(100) }
+    LaunchedEffect(project.timeline) {
+        val target = position.coerceIn(0L, project.durationMs)
+        player.setMediaItems(clips.map(::clippedMedia))
+        if (clips.isNotEmpty()) {
+            val index = clips.indexOfFirst { target < it.end }.let { if (it < 0) clips.lastIndex else it }
+            player.seekTo(index, (target - clips[index].start).coerceIn(0L, clips[index].duration))
+            player.prepare()
+        }
+        player.pause(); position = target; playing = false
+        if (selectedId !in clips.map { it.id }) selectedId = clips.firstOrNull()?.id
+    }
+    LaunchedEffect(player, project.timeline) {
+        while (true) {
+            val clip = clips.getOrNull(player.currentMediaItemIndex)
+            if (clip != null) position = (clip.start + player.currentPosition).coerceAtMost(clip.end)
+            playing = player.isPlaying
+            delay(100)
+        }
     }
     LaunchedEffect(transformer) {
         val active = transformer ?: return@LaunchedEffect
@@ -159,19 +221,16 @@ private fun Editor(project: Project, onSave: (Project) -> Unit, onBack: () -> Un
         }
     }
     fun export() {
+        if (clips.isEmpty()) return
         if (Build.VERSION.SDK_INT <= 28 && ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE); return
         }
         val temp = File.createTempFile("cutcut-", ".mp4", context.cacheDir)
-        // Transformer requires a path that does not already exist.
-        temp.delete()
-        exportFile = temp
-        sharedUri = null; progress = 0; status = "Preparing export…"
+        temp.delete(); exportFile = temp; sharedUri = null; progress = 0; status = "Preparing export…"
         val exporter = Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    transformer = null
-                    status = "Saving to Gallery…"
+                    transformer = null; status = "Saving to Gallery…"
                     scope.launch {
                         try {
                             val uri = withContext(Dispatchers.IO) { saveToGallery(context, temp) }
@@ -185,30 +244,46 @@ private fun Editor(project: Project, onSave: (Project) -> Unit, onBack: () -> Un
                 }
             }).build()
         transformer = exporter
-        try { exporter.start(clippedMedia(project), temp.absolutePath); status = "Exporting…" }
-        catch (e: Exception) { transformer = null; temp.delete(); exportFile = null; status = "Export failed: ${e.localizedMessage}" }
+        try {
+            val items = clips.map { EditedMediaItem.Builder(clippedMedia(it)).build() }
+            val composition = Composition.Builder(EditedMediaItemSequence.Builder(items).build()).build()
+            exporter.start(composition, temp.absolutePath); status = "Exporting…"
+        } catch (e: Exception) { transformer = null; temp.delete(); exportFile = null; status = "Export failed: ${e.localizedMessage}" }
     }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = onBack, enabled = transformer == null && status != "Saving to Gallery…") { Text("‹ Projects") }
-            Text(project.name, modifier = Modifier.padding(top = 14.dp))
-            Button(onClick = { export() }, enabled = transformer == null && status != "Saving to Gallery…") { Text("Export") }
+            TextButton(onClick = onBack, enabled = !busy) { Text("‹ Projects") }
+            TextButton(onClick = { perform { vm.undo() } }, enabled = !busy && vm.canUndo) { Text("Undo") }
+            TextButton(onClick = { perform { vm.redo() } }, enabled = !busy && vm.canRedo) { Text("Redo") }
+            Button(onClick = { export() }, enabled = !busy && clips.isNotEmpty()) { Text("Export") }
         }
         AndroidView(factory = { PlayerView(it).apply { this.player = player; useController = false } }, modifier = Modifier.fillMaxWidth().weight(1f))
-        Text("${timestamp(position)} / ${timestamp(project.endMs - project.startMs)}")
-        Slider(value = position.toFloat().coerceIn(0f, (project.endMs - project.startMs).toFloat()),
-            onValueChange = { player.seekTo(it.toLong()); position = it.toLong() }, valueRange = 0f..(project.endMs - project.startMs).toFloat())
+        Text("${timestamp(position)} / ${timestamp(project.durationMs)}")
+        if (clips.isNotEmpty()) Slider(value = position.toFloat().coerceIn(0f, project.durationMs.toFloat()),
+            onValueChange = { seek(it.toLong()) }, valueRange = 0f..project.durationMs.toFloat())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton(onClick = { player.seekTo((player.currentPosition - 33).coerceAtLeast(0)) }) { Text("−33 ms") }
-            Button(onClick = { if (player.isPlaying) player.pause() else player.play() }) { Text(if (playing) "Pause" else "Play") }
-            TextButton(onClick = { player.seekTo((player.currentPosition + 33).coerceAtMost(project.endMs - project.startMs)) }) { Text("+33 ms") }
+            TextButton(onClick = { seek(position - 33) }, enabled = clips.isNotEmpty()) { Text("−33 ms") }
+            Button(onClick = { if (player.isPlaying) player.pause() else player.play() }, enabled = clips.isNotEmpty()) { Text(if (playing) "Pause" else "Play") }
+            TextButton(onClick = { seek(position + 33) }, enabled = clips.isNotEmpty()) { Text("+33 ms") }
+            TextButton(onClick = { picker.launch(arrayOf("video/*")) }, enabled = !busy) { Text("+ Video") }
         }
-        Text("Trim start: ${timestamp(start.toLong())}")
-        Slider(value = start, onValueChange = { start = it.coerceAtMost(end - 1) }, valueRange = 0f..project.durationMs.toFloat())
-        Text("Trim end: ${timestamp(end.toLong())}")
-        Slider(value = end, onValueChange = { end = it.coerceAtLeast(start + 1) }, valueRange = 0f..project.durationMs.toFloat())
-        Button(onClick = { onSave(project.copy(startMs = start.toLong(), endMs = end.toLong(), updatedAt = System.currentTimeMillis())) },
-            enabled = transformer == null && (start.toLong() != project.startMs || end.toLong() != project.endMs), modifier = Modifier.fillMaxWidth()) { Text("Apply trim") }
+        Text("Clips · tap to select and seek", style = MaterialTheme.typography.labelMedium)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            clips.forEachIndexed { index, clip ->
+                Surface(color = if (clip.id == selectedId) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.width(120.dp).height(55.dp).clickable { selectedId = clip.id; seek(clip.start) }) {
+                    Column(Modifier.padding(6.dp)) { Text("Clip ${index + 1}"); Text(timestamp(clip.duration), style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.split(it, MAIN_TRACK, clip.id, position, UUID.randomUUID().toString()) } } } },
+                enabled = !busy && selectedClip != null && position > selectedClip.start && position < selectedClip.end) { Text("Split") }
+            TextButton(onClick = { trimClip = selectedClip }, enabled = !busy && selectedClip != null) { Text("Trim") }
+            TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.rippleDelete(it, MAIN_TRACK, clip.id) } } } }, enabled = !busy && selectedClip != null) { Text("Delete") }
+            TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.move(it, MAIN_TRACK, clip.id, -1) } } } }, enabled = !busy && selectedClip != null && clips.indexOf(selectedClip) > 0) { Text("← Move") }
+            TextButton(onClick = { selectedClip?.let { clip -> perform { vm.edit { Timeline.move(it, MAIN_TRACK, clip.id, 1) } } } }, enabled = !busy && selectedClip != null && clips.indexOf(selectedClip) < clips.lastIndex) { Text("Move →") }
+        }
         status?.let { Text(it) }
         if (transformer != null) {
             LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
@@ -219,6 +294,21 @@ private fun Editor(project: Project, onSave: (Project) -> Unit, onBack: () -> Un
             val intent = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             context.startActivity(Intent.createChooser(intent, "Share video"))
         }) { Text("Share") } }
+    }
+    trimClip?.let { clip ->
+        var start by remember(clip.id) { mutableFloatStateOf(0f) }
+        var end by remember(clip.id) { mutableFloatStateOf(clip.duration.toFloat()) }
+        AlertDialog(onDismissRequest = { trimClip = null }, title = { Text("Trim clip") },
+            text = { Column {
+                Text("Start: ${timestamp(start.toLong())}")
+                Slider(value = start, onValueChange = { start = it.coerceAtMost(end - 1) }, valueRange = 0f..clip.duration.toFloat())
+                Text("End: ${timestamp(end.toLong())}")
+                Slider(value = end, onValueChange = { end = it.coerceAtLeast(start + 1) }, valueRange = 0f..clip.duration.toFloat())
+            } },
+            confirmButton = { TextButton(onClick = {
+                perform { vm.edit { Timeline.rippleTrim(it, MAIN_TRACK, clip.id, clip.start + start.toLong(), clip.start + end.toLong()) } }
+                trimClip = null
+            }) { Text("Apply") } }, dismissButton = { TextButton(onClick = { trimClip = null }) { Text("Cancel") } })
     }
 }
 

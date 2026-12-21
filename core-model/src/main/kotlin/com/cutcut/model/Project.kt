@@ -1,13 +1,18 @@
 package com.cutcut.model
 
+import kotlinx.serialization.Serializable
+
 /** A positive rational frame rate, e.g. 30000/1001. */
+@Serializable
 data class FrameRate(val numerator: Int, val denominator: Int) {
     init { require(numerator > 0 && denominator > 0) }
 }
 
+@Serializable
 enum class TrackKind { VIDEO, OVERLAY, AUDIO, TEXT }
 
 /** All positions and durations are in project frames. Ranges are half-open. */
+@Serializable
 data class Clip(
     val id: String,
     val sourceUri: String,
@@ -25,6 +30,7 @@ data class Clip(
 }
 
 /** Clips in this first model are 1x and non-overlapping within a track. */
+@Serializable
 data class Track(
     val id: String,
     val kind: TrackKind,
@@ -41,6 +47,7 @@ data class Track(
     }
 }
 
+@Serializable
 data class CutCutProject(
     val id: String,
     val name: String,

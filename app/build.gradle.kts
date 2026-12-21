@@ -21,6 +21,9 @@ android {
 }
 dependencies {
     implementation(project(":core-timeline"))
+    implementation(project(":core-model"))
+    implementation(libs.serialization.json)
+    implementation(libs.lifecycle.viewmodel.compose)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
