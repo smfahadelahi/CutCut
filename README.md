@@ -7,7 +7,7 @@ CutCut is an offline, zero-ML Android video editor in early development. This re
 
 CutCut is a free, offline Android video editor for combining videos and photos into a shareable MP4. You can import media, arrange and trim clips, change aspect ratio and clip volume, preview, and export. It is an early pre-release; see the limitations below before relying on it.
 
-Signed APKs will appear on the repository’s [Releases page](https://github.com/smfahadelahi/CutCut/releases) after the repository owner configures release signing. **No signed release has been published yet.** For the existing test build, use the GitHub Actions artifact instructions below.
+Signed APKs appear on the repository’s [Releases page](https://github.com/smfahadelahi/CutCut/releases) once the repository owner has configured release signing and published a release. For test builds, use the GitHub Actions artifact instructions below.
 
 For maintainers, [release and update instructions](docs/RELEASING.md) explain the one-time signing setup and how to publish a new APK when code changes. An installed APK does not update automatically when code is pushed.
 
