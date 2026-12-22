@@ -10,8 +10,25 @@ android {
         applicationId = "com.cutcut.editor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        val codeOverride = providers.environmentVariable("CUTCUT_VERSION_CODE").orNull
+        val actualCode = codeOverride?.toInt() ?: 1
+        require(actualCode in 1..2_100_000_000) { "Invalid Android versionCode" }
+        versionCode = actualCode
+        versionName = providers.environmentVariable("CUTCUT_VERSION_NAME").orNull ?: "0.1.0-dev"
+    }
+    signingConfigs {
+        create("signedRelease") {
+            providers.environmentVariable("CUTCUT_KEYSTORE_PATH").orNull?.let { storeFile = file(it) }
+            storePassword = providers.environmentVariable("CUTCUT_STORE_PASSWORD").orNull
+            keyAlias = providers.environmentVariable("CUTCUT_KEY_ALIAS").orNull
+            keyPassword = providers.environmentVariable("CUTCUT_KEY_PASSWORD").orNull
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("signedRelease")
+            isMinifyEnabled = false
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

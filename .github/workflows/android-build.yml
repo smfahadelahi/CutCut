@@ -19,6 +19,19 @@ jobs:
         run: python3 .github/scripts/check_product_policy.py
       - name: Test and build
         run: ./gradlew testDebugUnitTest :core-timeline:test assembleDebug
+      - name: Verify signed release build with a disposable CI key
+        shell: bash
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test-only.jks" -storepass testonly -keypass testonly -alias test -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Disposable CI Test Key"
+          export CUTCUT_KEYSTORE_PATH="$RUNNER_TEMP/test-only.jks"
+          export CUTCUT_STORE_PASSWORD=testonly CUTCUT_KEY_ALIAS=test CUTCUT_KEY_PASSWORD=testonly
+          export CUTCUT_VERSION_CODE=1234 CUTCUT_VERSION_NAME=0.2.0-ci
+          ./gradlew assembleRelease
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$tools/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
+          "$tools/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "versionCode='1234' versionName='0.2.0-ci'"
+          rm -f "$RUNNER_TEMP/test-only.jks"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

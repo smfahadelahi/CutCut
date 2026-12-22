@@ -1,0 +1,131 @@
+name: Publish signed Android pre-release
+
+on:
+  push:
+    paths:
+      - 'release/release.properties'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cutcut-publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate release request
+        id: request
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          entries = {}
+          for line in Path('release/release.properties').read_text().splitlines():
+              line = line.strip()
+              if not line or line.startswith('#'):
+                  continue
+              key, sep, value = line.partition('=')
+              if not sep or key in entries or key not in {'enabled', 'versionName'}:
+                  raise SystemExit('Invalid release.properties entry')
+              entries[key] = value
+          if entries.get('enabled') not in ('true', 'false'):
+              raise SystemExit('enabled must be true or false')
+          version = entries.get('versionName', '')
+          if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?', version):
+              raise SystemExit('versionName must look like 0.2.0 or 0.2.0-beta.1')
+          code = 1000 + int(os.environ['GITHUB_RUN_NUMBER'])
+          if code > 2_100_000_000:
+              raise SystemExit('Android version code limit reached')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f"enabled={entries['enabled']}\nversion={version}\ncode={code}\n")
+          PY
+      - name: Verify signing secrets exist
+        if: steps.request.outputs.enabled == 'true'
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.CUTCUT_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.CUTCUT_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.CUTCUT_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.CUTCUT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for key in KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!key:-}" ]]; then
+              echo "Required signing secret missing. See docs/RELEASING.md." >&2
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/cutcut-release.jks"
+          chmod 600 "$RUNNER_TEMP/cutcut-release.jks"
+      - uses: actions/setup-java@v4
+        if: steps.request.outputs.enabled == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.request.outputs.enabled == 'true'
+      - name: Test and build signed APK
+        if: steps.request.outputs.enabled == 'true'
+        env:
+          CUTCUT_VERSION_CODE: ${{ steps.request.outputs.code }}
+          CUTCUT_VERSION_NAME: ${{ steps.request.outputs.version }}
+          CUTCUT_KEYSTORE_PATH: ${{ runner.temp }}/cutcut-release.jks
+          CUTCUT_STORE_PASSWORD: ${{ secrets.CUTCUT_STORE_PASSWORD }}
+          CUTCUT_KEY_ALIAS: ${{ secrets.CUTCUT_KEY_ALIAS }}
+          CUTCUT_KEY_PASSWORD: ${{ secrets.CUTCUT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/check_product_policy.py
+          ./gradlew testDebugUnitTest :core-timeline:test assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/CutCut-release.apk"
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/CutCut-release.apk" | tee "$RUNNER_TEMP/signature.txt"
+      - name: Publish a new pre-release
+        if: steps.request.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.request.outputs.version }}
+          VERSION_CODE: ${{ steps.request.outputs.code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo "Tag $tag already exists; increase versionName instead of overwriting an APK." >&2
+            exit 1
+          fi
+          signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/signature.txt")
+          [[ "$signer" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "Cannot determine signing certificate" >&2; exit 1; }
+          export CUTCUT_SIGNER="$signer"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/existing-releases.json"
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          releases = json.loads(Path(os.environ['RUNNER_TEMP'], 'existing-releases.json').read_text())
+          signer = os.environ['CUTCUT_SIGNER'].lower()
+          code = int(os.environ['VERSION_CODE'])
+          for page in releases:
+              for release in page:
+                  body = release.get('body') or ''
+                  found = re.search(r'<!-- cutcut-signer-sha256:([0-9a-fA-F]{64}) -->', body)
+                  prior_code = re.search(r'<!-- cutcut-version-code:([0-9]+) -->', body)
+                  if found and found.group(1).lower() != signer:
+                      raise SystemExit('Signing certificate differs from an earlier CutCut release; refusing incompatible update')
+                  if prior_code and code <= int(prior_code.group(1)):
+                      raise SystemExit('Version code is not newer than an earlier CutCut release')
+          PY
+          printf '<!-- cutcut-signer-sha256:%s -->\n<!-- cutcut-version-code:%s -->\n**Version:** %s  \n**Android version code:** %s  \n**Source commit:** `%s`\n\n' "$signer" "$VERSION_CODE" "$VERSION" "$VERSION_CODE" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
+          cat release/RELEASE_NOTES.md >> "$RUNNER_TEMP/release-notes.md"
+          gh release create "$tag" "$RUNNER_TEMP/CutCut-release.apk" --target "$GITHUB_SHA" --title "CutCut $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" --draft --prerelease
+          gh release edit "$tag" --draft=false
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/cutcut-release.jks"

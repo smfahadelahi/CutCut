@@ -2,6 +2,15 @@
 
 CutCut is an offline, zero-ML Android video editor in early development. This repository started empty; the [audit and architecture blueprint](docs/ARCHITECTURE.md) records the intended long-term design.
 
+
+## Download and about the app
+
+CutCut is a free, offline Android video editor for combining videos and photos into a shareable MP4. You can import media, arrange and trim clips, change aspect ratio and clip volume, preview, and export. It is an early pre-release; see the limitations below before relying on it.
+
+Signed APKs will appear on the repository’s [Releases page](https://github.com/smfahadelahi/CutCut/releases) after the repository owner configures release signing. **No signed release has been published yet.** For the existing test build, use the GitHub Actions artifact instructions below.
+
+For maintainers, [release and update instructions](docs/RELEASING.md) explain the one-time signing setup and how to publish a new APK when code changes. An installed APK does not update automatically when code is pushed.
+
 ## Current slice
 
 The app imports videos and still images through the multi-select document picker with persisted read permission. Images default to 3 seconds and can be resized from 0.5 to 30 seconds. Provider return order determines clip order. The main track is backed by the Kotlin timeline engine, serialized in local `.cutcut` JSON. Version 1 single-video projects are migrated when loaded; edits autosave as version 2. The editor supports appending media, selecting clips, splitting at the playhead, ripple trimming/deleting, moving clips left/right, and session undo/redo. ExoPlayer previews a sequential playlist; export uses a Media3 Transformer sequence, with progress, cancellation and Gallery save/share. A project aspect-ratio selector applies a fit-to-frame presentation effect to the export and a matching preview container.
@@ -38,7 +47,8 @@ Check the latest Actions run for build and test results. Passing CI does not pro
 | Mixed image/video preview, aspect ratio and Transformer export | Implemented; requires physical device testing |
 | Per-video PCM-16 volume/mute | Wired to model, editor, preview and export; device and transition testing required |
 | Speed, transforms, text overlays, thumbnails and precision NLE UI | Not implemented |
-| Background export, stress testing, release APK | Not implemented |
+| Background export and stress testing | Not implemented |
+| Signed-release workflow | Configured; requires signing secrets and a verified first release |
 
 ## Permanent product policy
 

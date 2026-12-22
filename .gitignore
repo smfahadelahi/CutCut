@@ -3,3 +3,10 @@
 local.properties
 .idea/
 *.iml
+
+# Signing material must never be committed.
+*.jks
+*.keystore
+*.p12
+*.pfx
+cutcut-release.base64
