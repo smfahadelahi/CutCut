@@ -5,6 +5,7 @@ import com.cutcut.model.MediaType
 import com.cutcut.model.AspectRatio
 import com.cutcut.model.CutCutProject
 import com.cutcut.model.Track
+import com.cutcut.model.TrackKind
 
 /** Pure edits return a new project; failures leave the original unchanged. */
 object Timeline {
@@ -110,6 +111,47 @@ object Timeline {
 
     fun setAspectRatio(project: CutCutProject, ratio: AspectRatio): CutCutProject =
         project.copy(aspectRatio = ratio, width = ratio.canvasWidth, height = ratio.canvasHeight)
+
+    /** Add an empty visual track. Track order is the compositing order, bottom to top. */
+    fun addVisualTrack(project: CutCutProject, id: String, kind: TrackKind): CutCutProject {
+        require(kind == TrackKind.VIDEO || kind == TrackKind.OVERLAY) { "Only visual tracks are supported" }
+        return project.copy(tracks = project.tracks + Track(id, kind))
+    }
+
+    /** Insert a visual clip at an absolute timeline position without modifying other tracks. */
+    fun placeVisualClip(project: CutCutProject, trackId: String, clip: Clip, start: Long): CutCutProject =
+        editTrack(project, trackId) { track ->
+            require(track.kind == TrackKind.VIDEO || track.kind == TrackKind.OVERLAY) { "Not a visual track" }
+            track.copy(clips = (track.clips + clip.copy(start = start)).sortedBy { it.start })
+        }
+
+    /** Move a visual clip without ripple, atomically rejecting collisions or locked tracks. */
+    fun moveVisualClip(project: CutCutProject, sourceTrackId: String, clipId: String, targetTrackId: String, start: Long): CutCutProject {
+        val sourceIndex = project.tracks.indexOfFirst { it.id == sourceTrackId }
+        val targetIndex = project.tracks.indexOfFirst { it.id == targetTrackId }
+        require(sourceIndex >= 0 && targetIndex >= 0) { "Track not found" }
+        val source = project.tracks[sourceIndex]
+        val target = project.tracks[targetIndex]
+        require(!source.locked && !target.locked) { "Track is locked" }
+        require(source.kind == TrackKind.VIDEO || source.kind == TrackKind.OVERLAY) { "Not a visual source track" }
+        require(target.kind == TrackKind.VIDEO || target.kind == TrackKind.OVERLAY) { "Not a visual target track" }
+        val clip = source.clip(clipId).copy(start = start)
+        val tracks = project.tracks.toMutableList()
+        if (sourceIndex == targetIndex) {
+            tracks[sourceIndex] = source.copy(clips = (source.clips.filterNot { it.id == clipId } + clip).sortedBy { it.start })
+        } else {
+            tracks[sourceIndex] = source.copy(clips = source.clips.filterNot { it.id == clipId })
+            tracks[targetIndex] = target.copy(clips = (target.clips + clip).sortedBy { it.start })
+        }
+        return project.copy(tracks = tracks.toList())
+    }
+
+    /** Visible visual clips at a position, in track compositing order. */
+    fun activeVisualClips(project: CutCutProject, frame: Long): List<Pair<String, Clip>> {
+        require(frame >= 0)
+        return project.tracks.filter { it.visible && (it.kind == TrackKind.VIDEO || it.kind == TrackKind.OVERLAY) }
+            .flatMap { track -> track.clips.filter { frame >= it.start && frame < it.end }.map { track.id to it } }
+    }
 
     /** Reorder adjacent clips, retaining all source ranges; requires a gapless track. */
     fun move(project: CutCutProject, trackId: String, clipId: String, direction: Int): CutCutProject =

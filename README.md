@@ -7,7 +7,7 @@
 ## What you can do
 
 - Import multiple videos and still images from your device.
-- Arrange clips on a single timeline; split, trim, ripple-delete and reorder them.
+- Arrange clips on a single timeline with thumbnail previews; split, trim, ripple-delete and reorder them.
 - Undo and redo edits, adjust image duration and choose the project aspect ratio.
 - Set per-video volume or mute, preview your edit, and export an MP4 to Gallery for sharing.
 - Save `.cutcut` projects locally; source files must remain accessible at their original locations.
@@ -30,7 +30,11 @@ A previously installed debug build may have a different certificate. Uninstallin
 
 ## Current limitations
 
-The timeline uses milliseconds, not frame-accurate source timing, and supports one contiguous main track. Speed controls, transforms, text, overlays, simultaneous tracks, thumbnail strips, precision gestures and background export are not implemented. Preview and export parity is not guaranteed: buffered audio can affect volume changes at clip transitions. Export requires the editor to remain open, and some source formats or device codecs may fail. On Android 8–9, Gallery export requests storage permission. Projects store URI references, not copies of media.
+The timeline uses milliseconds, not frame-accurate source timing, and supports one contiguous main track. Speed controls, transforms, text, overlays, simultaneous tracks, precision gestures and background export are not implemented. The thumbnail strip uses approximate keyframes; video thumbnails are unavailable on Android 8.0 (API 26) to avoid full-resolution frame allocations. Preview and export parity is not guaranteed: buffered audio can affect volume changes at clip transitions. Export requires the editor to remain open, and some source formats or device codecs may fail. On Android 8–9, Gallery export requests storage permission. Projects store URI references, not copies of media.
+
+## Development status
+
+The editor still previews and exports only one main track. The core timeline now has independently tested operations to add visual tracks, place/move clips across them, and query active clips; these operations are **not yet integrated into project storage, editor UI, preview or export**. This foundation is not multi-track editing or compositing. Audio tracks, text tracks, overlays, transitions, effects and professional export controls remain future work.
 
 ## Tech stack
 

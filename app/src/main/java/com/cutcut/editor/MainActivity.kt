@@ -15,6 +15,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
@@ -27,6 +30,7 @@ import com.cutcut.model.Clip
 import com.cutcut.model.MediaType
 import com.cutcut.model.AspectRatio
 import com.cutcut.timeline.Timeline
+import com.cutcut.timeline.ThumbnailSampling
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -35,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -173,6 +179,7 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
     val clips = project.clips
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val thumbnails = remember(context) { ThumbnailRepository(context) }
     val previewGain = remember { GainAudioProcessor() }
     val player = remember { ExoPlayer.Builder(context, PreviewRenderersFactory(context, previewGain)).build() }
     var position by remember { mutableLongStateOf(0L) }
@@ -327,20 +334,38 @@ private fun Editor(initial: Project, store: ProjectStore, onBack: () -> Unit, on
             TextButton(onClick = { picker.launch(arrayOf("video/*", "image/*")) }, enabled = !busy) { Text("+ Media") }
         }
         Text("Clips · tap to select and seek", style = MaterialTheme.typography.labelMedium)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            clips.forEachIndexed { index, clip ->
-                Surface(color = if (clip.id == selectedId) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.width(120.dp).height(55.dp).clickable { selectedId = clip.id; seek(clip.start) }) {
-                    Column(Modifier.padding(6.dp)) {
-                        Text(if (clip.mediaType == MediaType.IMAGE) "Image ${index + 1}" else "Video ${index + 1}")
-                        val badge = when {
-                            clip.mediaType == MediaType.IMAGE -> ""
-                            clip.isMuted -> " · Muted"
-                            clip.volume != 1f -> " · ${(clip.volume * 100).toInt()}%"
-                            else -> ""
+        LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(clips.size, key = { clips[it].id }) { index ->
+                val clip = clips[index]
+                Column(Modifier.width(156.dp)
+                    .border(2.dp, if (clip.id == selectedId) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .clickable { selectedId = clip.id; seek(clip.start) }
+                    .background(MaterialTheme.colorScheme.surfaceVariant)) {
+                    Row(Modifier.fillMaxWidth().height(50.dp)) {
+                        val samples = if (clip.mediaType == MediaType.IMAGE) 1 else ThumbnailSampling.VIDEO_SAMPLES
+                        repeat(samples) { sampleIndex ->
+                            val bitmap by produceState<android.graphics.Bitmap?>(null, clip.sourceUri, clip.mediaType,
+                                clip.sourceIn, clip.duration, sampleIndex) {
+                                value = thumbnails.load(clip, sampleIndex)
+                            }
+                            Box(Modifier.weight(1f).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center) {
+                                bitmap?.let {
+                                    Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize())
+                                }
+                            }
                         }
-                        Text(timestamp(clip.duration) + badge, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     }
+                    val badge = when {
+                        clip.mediaType == MediaType.IMAGE -> "Image"
+                        clip.isMuted -> "Muted"
+                        clip.volume != 1f -> "${(clip.volume * 100).toInt()}%"
+                        else -> "Video"
+                    }
+                    Text("${index + 1} · $badge · ${timestamp(clip.duration)}",
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }
         }
