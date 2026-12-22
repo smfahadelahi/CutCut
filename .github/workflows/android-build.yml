@@ -1,0 +1,51 @@
+name: Android build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check product policy
+        run: python3 .github/scripts/check_product_policy.py
+      - name: Test and build
+        run: ./gradlew testDebugUnitTest :core-timeline:test assembleDebug
+      - name: Verify signed release build with a disposable CI key
+        shell: bash
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test-only.jks" -storepass testonly -keypass testonly -alias test -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Disposable CI Test Key"
+          export CUTCUT_KEYSTORE_PATH="$RUNNER_TEMP/test-only.jks"
+          export CUTCUT_STORE_PASSWORD=testonly CUTCUT_KEY_ALIAS=test CUTCUT_KEY_PASSWORD=testonly
+          export CUTCUT_VERSION_CODE=1234 CUTCUT_VERSION_NAME=0.2.0-ci
+          ./gradlew assembleRelease
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$tools/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
+          "$tools/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep -F "versionCode='1234' versionName='0.2.0-ci'"
+          rm -f "$RUNNER_TEMP/test-only.jks"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timeline-test-results
+          path: core-timeline/build/test-results/test/TEST-*.xml
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audio-test-results
+          path: app/build/test-results/testDebugUnitTest/TEST-*.xml
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CutCut-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
